@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Environment & Secrets (NEVER commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Build outputs
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+
+# Logs & Coverage
+logs/
+*.log
+npm-debug.log*
+coverage/
+
+# Local storage & OS files
+uploads/
+tmp/
+.DS_Store
+Thumbs.db

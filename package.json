@@ -1,0 +1,29 @@
+{
+  "name": "proyecto-integrador-v2",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Sistema de Gestión del Inventario Forestal Nacional (IFN / IDEAM) — Arquitectura de Microservicios Consolidados y Endurecidos",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@ifn/shared && npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspace=@ifn/shared && npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "npm run lint --workspace=@ifn/web"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "supertest": "^7.1.0",
+    "@types/supertest": "^6.0.3",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.2"
+  }
+}

@@ -1,0 +1,269 @@
+name: ifn-proyecto-integrador-v2
+
+services:
+  # ============================================================================
+  # INFRASTRUCTURE (Private internal network — DBs not exposed to host)
+  # ============================================================================
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ifn_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ifn_dev_strong_password_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-ifn_platform}
+    volumes:
+      - pg-platform-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ifn_app} -d ${POSTGRES_DB:-ifn_platform}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - ifn-internal
+
+  expertos-ideam-db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${IDEAM_POSTGRES_USER:-ideam_readonly}
+      POSTGRES_PASSWORD: ${IDEAM_POSTGRES_PASSWORD:-ideam_dev_strong_password_2026}
+      POSTGRES_DB: ${IDEAM_POSTGRES_DB:-expertos_ideam_db}
+    volumes:
+      - pg-ideam-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${IDEAM_POSTGRES_USER:-ideam_readonly} -d ${IDEAM_POSTGRES_DB:-expertos_ideam_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - ifn-internal
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - ifn-internal
+
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-ifn_minio_admin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-ifn_minio_dev_secret_2026}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - ifn-internal
+
+  mailpit:
+    image: axllent/mailpit:v1.24
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025" # Local email inbox UI for verifying RF-004/RF-007 automated report emails
+    networks:
+      - ifn-internal
+
+  # ============================================================================
+  # MICROSERVICES (Internal network only; accessed strictly via API Gateway)
+  # ============================================================================
+  ideam-experts-mock:
+    build:
+      context: .
+      dockerfile: services/ideam-experts-mock/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4004
+      DATABASE_URL: postgres://${IDEAM_POSTGRES_USER:-ideam_readonly}:${IDEAM_POSTGRES_PASSWORD:-ideam_dev_strong_password_2026}@expertos-ideam-db:5432/${IDEAM_POSTGRES_DB:-expertos_ideam_db}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-dev_internal_service_key_minimum_32_chars_hex_2026}
+    depends_on:
+      expertos-ideam-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4004/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ifn-internal
+
+  identity-service:
+    build:
+      context: .
+      dockerfile: services/identity-service/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4001
+      DATABASE_URL: postgres://${POSTGRES_USER:-ifn_app}:${POSTGRES_PASSWORD:-ifn_dev_strong_password_2026}@postgres:5432/${POSTGRES_DB:-ifn_platform}
+      REDIS_URL: redis://redis:6379
+      IDEAM_SERVICE_URL: http://ideam-experts-mock:4004
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-dev_internal_service_key_minimum_32_chars_hex_2026}
+      JWT_PRIVATE_KEY_B64: ${JWT_PRIVATE_KEY_B64:-}
+      JWT_PUBLIC_KEY_B64: ${JWT_PUBLIC_KEY_B64:-}
+      JWT_ISSUER: ${JWT_ISSUER:-ifn-identity}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-ifn-api}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@ideam.gov.co}
+      SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-Administrador IFN}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-AdminIFN2026!Secure}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ideam-experts-mock:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ifn-internal
+
+  operations-service:
+    build:
+      context: .
+      dockerfile: services/operations-service/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4002
+      DATABASE_URL: postgres://${POSTGRES_USER:-ifn_app}:${POSTGRES_PASSWORD:-ifn_dev_strong_password_2026}@postgres:5432/${POSTGRES_DB:-ifn_platform}
+      IDENTITY_JWKS_URL: http://identity-service:4001/.well-known/jwks.json
+      IDEAM_SERVICE_URL: http://ideam-experts-mock:4004
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-dev_internal_service_key_minimum_32_chars_hex_2026}
+      JWT_ISSUER: ${JWT_ISSUER:-ifn-identity}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-ifn-api}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+      ideam-experts-mock:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ifn-internal
+
+  field-data-service:
+    build:
+      context: .
+      dockerfile: services/field-data-service/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4003
+      DATABASE_URL: postgres://${POSTGRES_USER:-ifn_app}:${POSTGRES_PASSWORD:-ifn_dev_strong_password_2026}@postgres:5432/${POSTGRES_DB:-ifn_platform}
+      IDENTITY_JWKS_URL: http://identity-service:4001/.well-known/jwks.json
+      OPERATIONS_SERVICE_URL: http://operations-service:4002
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:-dev_internal_service_key_minimum_32_chars_hex_2026}
+      JWT_ISSUER: ${JWT_ISSUER:-ifn-identity}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-ifn-api}
+      S3_ENDPOINT: http://minio:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-ifn-private-assets}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-ifn_minio_admin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-ifn_minio_dev_secret_2026}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_FROM: ${SMTP_FROM:-IFN IDEAM Sistema <no-reply@ifn.ideam.gov.co>}
+      REPORT_ADMIN_EMAIL: ${REPORT_ADMIN_EMAIL:-admin@ideam.gov.co}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+      operations-service:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4003/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ifn-internal
+
+  # ============================================================================
+  # EDGE LAYER (Only Gateway & Web exposed on localhost)
+  # ============================================================================
+  gateway:
+    build:
+      context: .
+      dockerfile: services/gateway/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      NODE_ENV: production
+      PORT: 8080
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      REDIS_URL: redis://redis:6379
+      IDENTITY_SERVICE_URL: http://identity-service:4001
+      OPERATIONS_SERVICE_URL: http://operations-service:4002
+      FIELD_DATA_SERVICE_URL: http://field-data-service:4003
+    depends_on:
+      identity-service:
+        condition: service_healthy
+      operations-service:
+        condition: service_healthy
+      field-data-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ifn-internal
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      API_GATEWAY_URL: http://gateway:8080
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+    depends_on:
+      gateway:
+        condition: service_healthy
+    networks:
+      - ifn-internal
+
+volumes:
+  pg-platform-data:
+  pg-ideam-data:
+  redis-data:
+  minio-data:
+
+networks:
+  ifn-internal:
+    driver: bridge
